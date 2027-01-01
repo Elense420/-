@@ -1,0 +1,6 @@
+{
+  "name": "镜枢 — AI漫剧分镜提示词工作台",
+  "description": "面向AI漫剧制作人员的专业分镜提示词创作工作台，支持多API接入与官方Gemini通道、项目立项与一卡自动拆集、跨集记忆系统、ZIP多文件SKILL管理、流式分镜生成、备份恢复及专业运镜知识库。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
