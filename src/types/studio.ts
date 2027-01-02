@@ -192,6 +192,29 @@ export interface ProjectArc {
   updatedAt: number;
 }
 
+export interface ReviewIssue {
+  id: string;
+  category: 'logic' | 'prompt' | 'camera';
+  severity: 'high' | 'medium' | 'low';
+  target: 'script' | 'storyboard';
+  location: string;
+  problem: string;
+  suggestion: string;
+}
+
+export interface EpisodeReviewReport {
+  auditedAt: number;
+  overallScore: number;
+  summary: string;
+  scores: {
+    logicConsistency: number;
+    promptProfessionalism: number;
+    cameraCraft: number;
+  };
+  issues: ReviewIssue[];
+  strengths: string[];
+}
+
 export interface Episode {
   id: string;
   arcId?: string;
@@ -208,6 +231,7 @@ export interface Episode {
   storyboard: string;
   revisions: StoryboardRevision[];
   lastContinuityBrief?: string;
+  lastReview?: EpisodeReviewReport;
   estimatedDurationSec: number;
   shotCount: number;
   updatedAt: number;

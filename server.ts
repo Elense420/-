@@ -878,6 +878,259 @@ app.post('/api/memory/summarize-arc', async (req: Request, res: Response) => {
   }
 });
 
+// Manual 3-dimension review: plot logic/consistency, prompt professionalism, camera craft
+const ReviewAuditSchema = z.object({
+  provider: ProviderConfigSchema,
+  projectName: z.string().min(1),
+  style: z.string().default('3D漫'),
+  aspectRatio: z.string().default('9:16'),
+  episodeNumber: z.number(),
+  episodeTitle: z.string(),
+  dramaType: z.string().default('文戏'),
+  pacing: z.string().default('标准叙事'),
+  rawScript: z.string().default(''),
+  storyboardText: z.string().default(''),
+  memoryContext: z.string().default(''),
+  prevEpisodeStoryboard: z.string().default(''),
+  skillSummary: z.string().default(''),
+});
+
+app.post('/api/review/audit', async (req: Request, res: Response) => {
+  const parsed = ReviewAuditSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ ok: false, error: '审校请求参数不完整' });
+    return;
+  }
+
+  const d = parsed.data;
+  if (!d.rawScript.trim() && !d.storyboardText.trim()) {
+    res.status(400).json({ ok: false, error: '当前集剧本原文与分镜提示词均为空，无法审校' });
+    return;
+  }
+
+  const systemInstruction = `你是资深AI漫剧总导演兼剧本审校总监。请对当前分集进行严谨、可落地的专业审校，必须输出严格 JSON（不要包含 markdown 代码块标记以外的任何文字）。
+审校围绕三个核心维度展开：
+1. logic（剧情一致性与逻辑自检）：核查原剧本自身是否存在因果断裂、时间线/站位/道具/设定吃书或前后矛盾，以及分镜提示词是否漏戏、改戏、违背记忆锚点或与上一集结尾撞切穿帮。
+2. prompt（提示词专业度）：评估分镜提示词是否画面具体、光影材质与构图明确、符合AI绘图/视频工具可执行语法、是否存在空洞形容词或违背已挂载 SKILL 规范。
+3. camera（画面镜头与运镜有效性）：评估景别跳跃、轴线方向、动势衔接、运镜是否有清晰叙事动机、节奏与戏种（${d.dramaType} / ${d.pacing}）是否匹配。
+
+请严格按以下 JSON 结构输出：
+{
+  "overallScore": 82,
+  "summary": "1-2句直指要害的总体评价",
+  "scores": {
+    "logicConsistency": 85,
+    "promptProfessionalism": 80,
+    "cameraCraft": 81
+  },
+  "issues": [
+    {
+      "id": "iss-1",
+      "category": "logic",
+      "severity": "high",
+      "target": "script",
+      "location": "具体段落或镜号/场次",
+      "problem": "具体问题描述（客观精准，不写空话）",
+      "suggestion": "可直接执行的修改方案"
+    }
+  ],
+  "strengths": ["值得保留的1-3个亮点"]
+}
+
+约束：
+- 若仅提供了原剧本而分镜提示词为空，请重点审校原剧本逻辑并给出最多8条具体问题，target 均设为 "script"，promptProfessionalism 与 cameraCraft 给 0 并说明尚未生成分镜。
+- category 只能是 "logic" | "prompt" | "camera"；severity 只能是 "high" | "medium" | "low"；target 只能是 "script" | "storyboard"。
+- 宁缺毋滥，列出真正有价值的 3-10 条问题，按严重度降序排列。`;
+
+  const promptParts = [
+    `项目：《${d.projectName}》（${d.style} · ${d.aspectRatio}）`,
+    `当前集：第 ${d.episodeNumber} 集《${d.episodeTitle}》｜戏种：${d.dramaType}｜节奏：${d.pacing}`,
+    d.skillSummary.trim() ? `【已挂载 SKILL 规范摘要】\n${d.skillSummary.slice(0, 3000)}` : '',
+    d.memoryContext.trim() ? `【项目三层记忆锚点】\n${d.memoryContext.slice(0, 5000)}` : '',
+    d.prevEpisodeStoryboard.trim() ? `【上一集分镜结尾片段】\n${d.prevEpisodeStoryboard.slice(-3000)}` : '',
+    `【本集剧本原文】\n${d.rawScript.trim() ? d.rawScript.slice(0, 14000) : '（未提供）'}`,
+    `【本集分镜提示词】\n${d.storyboardText.trim() ? d.storyboardText.slice(0, 20000) : '（尚未生成分镜提示词）'}`,
+  ].filter(Boolean);
+
+  try {
+    const raw = await generateTextWithProvider(d.provider, {
+      systemInstruction,
+      prompt: promptParts.join('\n\n'),
+      jsonMode: true,
+    });
+    const cleaned = raw
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    const parsedJson = JSON.parse(cleaned) as Record<string, unknown>;
+    const clamp = (v: unknown) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 0;
+    };
+    const scoresObj = (parsedJson.scores || {}) as Record<string, unknown>;
+    const rawIssues = Array.isArray(parsedJson.issues) ? parsedJson.issues : [];
+    const issues = rawIssues
+      .map((item, idx) => {
+        const o = (item || {}) as Record<string, unknown>;
+        const cat = o.category === 'prompt' || o.category === 'camera' ? o.category : 'logic';
+        const sev = o.severity === 'high' || o.severity === 'low' ? o.severity : 'medium';
+        const tgt = o.target === 'script' ? 'script' : 'storyboard';
+        return {
+          id: typeof o.id === 'string' && o.id ? o.id : `iss-${idx + 1}`,
+          category: cat,
+          severity: sev,
+          target: tgt,
+          location: String(o.location || '未标注位置'),
+          problem: String(o.problem || ''),
+          suggestion: String(o.suggestion || ''),
+        };
+      })
+      .filter((x) => x.problem.trim().length > 0);
+
+    res.json({
+      ok: true,
+      data: {
+        auditedAt: Date.now(),
+        overallScore: clamp(parsedJson.overallScore),
+        summary: String(parsedJson.summary || '已完成本集审校分析。'),
+        scores: {
+          logicConsistency: clamp(scoresObj.logicConsistency),
+          promptProfessionalism: clamp(scoresObj.promptProfessionalism),
+          cameraCraft: clamp(scoresObj.cameraCraft),
+        },
+        issues,
+        strengths: Array.isArray(parsedJson.strengths)
+          ? parsedJson.strengths.map((s) => String(s)).filter(Boolean).slice(0, 5)
+          : [],
+      },
+    });
+  } catch (err) {
+    res.status(502).json({ ok: false, error: formatProviderError(err) });
+  }
+});
+
+// Targeted AI repair for script logic issues or storyboard prompt optimization
+const ReviewRepairSchema = z.object({
+  provider: ProviderConfigSchema,
+  target: z.enum(['script', 'storyboard']),
+  projectName: z.string().default(''),
+  style: z.string().default('3D漫'),
+  aspectRatio: z.string().default('9:16'),
+  episodeNumber: z.number(),
+  episodeTitle: z.string(),
+  dramaType: z.string().default('文戏'),
+  pacing: z.string().default('标准叙事'),
+  rawScript: z.string().default(''),
+  storyboardText: z.string().default(''),
+  memoryContext: z.string().default(''),
+  skillBundle: z.string().default(''),
+  selectedIssues: z
+    .array(
+      z.object({
+        category: z.string(),
+        location: z.string(),
+        problem: z.string(),
+        suggestion: z.string(),
+      })
+    )
+    .default([]),
+  customInstruction: z.string().default(''),
+});
+
+app.post('/api/review/repair', async (req: Request, res: Response) => {
+  const parsed = ReviewRepairSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ ok: false, error: '修复请求参数不完整' });
+    return;
+  }
+
+  const d = parsed.data;
+  const issuesBlock = d.selectedIssues.length
+    ? d.selectedIssues
+        .map(
+          (iss, i) =>
+            `${i + 1}. [${iss.category}] ${iss.location}\n   问题：${iss.problem}\n   建议：${iss.suggestion}`
+        )
+        .join('\n')
+    : '（未勾选具体条目，请按导演要求做整体专业打磨）';
+
+  if (d.target === 'script') {
+    if (!d.rawScript.trim()) {
+      res.status(400).json({ ok: false, error: '剧本原文为空，无法修复' });
+      return;
+    }
+    const systemInstruction = `你是资深AI漫剧总编剧。请只针对列出的逻辑性错误与衔接问题修复本集剧本原文，最大程度保留原有核心剧情走向、人物性格与对白风格。
+必须输出严格 JSON：
+{
+  "content": "修复后的完整本集剧本原文（纯文本，保留原有场次格式）",
+  "changeSummary": "简明列出做了哪几处关键逻辑修复（100-220字）"
+}`;
+    try {
+      const raw = await generateTextWithProvider(d.provider, {
+        systemInstruction,
+        prompt: `项目：《${d.projectName}》 第${d.episodeNumber}集《${d.episodeTitle}》\n\n【项目记忆与前情设定】\n${d.memoryContext.slice(0, 4500)}\n\n【待修复问题】\n${issuesBlock}\n${d.customInstruction.trim() ? `\n【导演补充要求】\n${d.customInstruction.trim()}` : ''}\n\n【原剧本】\n${d.rawScript.slice(0, 18000)}`,
+        jsonMode: true,
+      });
+      const cleaned = raw
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+      const out = JSON.parse(cleaned) as { content?: string; changeSummary?: string };
+      if (!out.content?.trim()) {
+        throw new Error('模型未返回修复后的剧本内容');
+      }
+      res.json({
+        ok: true,
+        content: out.content,
+        changeSummary: out.changeSummary || '已完成逻辑性问题修复。',
+      });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: formatProviderError(err) });
+    }
+    return;
+  }
+
+  if (!d.storyboardText.trim()) {
+    res.status(400).json({ ok: false, error: '分镜提示词为空，无法优化' });
+    return;
+  }
+
+  const systemInstruction = `你是资深AI漫剧分镜提示词导演。请根据列出的审校问题（逻辑穿帮、提示词专业度不足、运镜不合理）对现有分镜提示词进行定向精准优化。
+严格约束：
+1. 必须完全遵循原稿和已挂载 SKILL 的输出格式、镜号结构和语言风格，严禁擅自改成表格或增删无关说明；
+2. 保留原本优秀且无问题的段落内容，集中修正问题点。
+必须输出严格 JSON：
+{
+  "content": "优化后的完整分镜提示词正文",
+  "changeSummary": "简明列出关键优化点（100-220字）"
+}`;
+  try {
+    const raw = await generateTextWithProvider(d.provider, {
+      systemInstruction,
+      prompt: `项目：《${d.projectName}》（${d.style} · ${d.aspectRatio}） 第${d.episodeNumber}集《${d.episodeTitle}》｜${d.dramaType}｜${d.pacing}\n\n${d.skillBundle.trim() ? `【已挂载 SKILL 规范】\n${d.skillBundle.slice(0, 14000)}\n\n` : ''}【项目记忆锚点】\n${d.memoryContext.slice(0, 4000)}\n\n【待优化问题】\n${issuesBlock}\n${d.customInstruction.trim() ? `\n【导演补充要求】\n${d.customInstruction.trim()}` : ''}\n\n【本集剧本原文（核对不漏戏）】\n${d.rawScript.slice(0, 8000)}\n\n【现有分镜提示词】\n${d.storyboardText.slice(0, 24000)}`,
+      jsonMode: true,
+    });
+    const cleaned = raw
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    const out = JSON.parse(cleaned) as { content?: string; changeSummary?: string };
+    if (!out.content?.trim()) {
+      throw new Error('模型未返回优化后的分镜提示词');
+    }
+    res.json({
+      ok: true,
+      content: out.content,
+      changeSummary: out.changeSummary || '已完成提示词与运镜定向优化。',
+    });
+  } catch (err) {
+    res.status(502).json({ ok: false, error: formatProviderError(err) });
+  }
+});
+
 // Safe GitHub ZIP Skill Fetcher
 const FetchGithubSkillSchema = z.object({
   url: z.string().min(5),

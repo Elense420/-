@@ -44,6 +44,7 @@ import {
 import { ProjectMemoryPanel } from './ProjectMemoryPanel';
 import { COVER_3D, COVER_LIVE, compressCoverImage } from './ProjectsView';
 import { ConfirmModal } from './ConfirmModal';
+import { GlobalSearchReplacePanel } from './GlobalSearchReplacePanel';
 
 interface ProjectOverviewViewProps {
   project: Project;
@@ -55,7 +56,7 @@ interface ProjectOverviewViewProps {
   onNotify: (message: string, tone?: 'ok' | 'warn' | 'error') => void;
 }
 
-type OverviewTab = 'arcs' | 'info' | 'memory' | 'export';
+type OverviewTab = 'arcs' | 'search' | 'info' | 'memory' | 'export';
 
 const EP_PAGE_SIZE = 30;
 
@@ -81,6 +82,7 @@ export function ProjectOverviewView({
   const [summarizingArcId, setSummarizingArcId] = useState<string | null>(null);
   const [exportingKey, setExportingKey] = useState<string | null>(null);
   const [deleteEpTarget, setDeleteEpTarget] = useState<Episode | null>(null);
+  const [deleteArcTarget, setDeleteArcTarget] = useState<ProjectArc | null>(null);
 
   // Basic Info Form
   const [infoName, setInfoName] = useState(project.name);
@@ -244,6 +246,54 @@ export function ProjectOverviewView({
     });
     setDeleteEpTarget(null);
     onNotify(`已删除第 ${targetNum} 集`, 'ok');
+  };
+
+  const handleMoveEpisodeToArc = (episodeId: string, targetArcId: string) => {
+    const ep = episodes.find((e) => e.id === episodeId);
+    const targetArc = arcs.find((a) => a.id === targetArcId);
+    if (!ep || !targetArc || ep.arcId === targetArcId) return;
+    const now = Date.now();
+    const nextEpisodes = episodes.map((item) =>
+      item.id === episodeId ? { ...item, arcId: targetArcId, updatedAt: now } : item
+    );
+    const nextArcs = arcs.map((a) => {
+      const members = nextEpisodes.filter((e) => e.arcId === a.id);
+      if (members.length === 0) return a;
+      return {
+        ...a,
+        startEp: Math.min(...members.map((m) => m.episodeNumber)),
+        endEp: Math.max(...members.map((m) => m.episodeNumber)),
+        updatedAt: now,
+      };
+    });
+    commitArcsAndEpisodes(nextArcs, nextEpisodes);
+    setExpandedArcIds((prev) => ({ ...prev, [targetArcId]: true }));
+    onNotify(
+      `已将第 ${ep.episodeNumber} 集移动至「${targetArc.title}」`,
+      'ok'
+    );
+  };
+
+  const handleRequestDeleteArc = (arc: ProjectArc, memberCount: number) => {
+    if (arcs.length <= 1) {
+      onNotify('至少需要保留一个分卡', 'warn');
+      return;
+    }
+    if (memberCount > 0) {
+      onNotify(`「${arc.title}」内仍有 ${memberCount} 集，请先将分集移动到其他分卡后再删除`, 'warn');
+      return;
+    }
+    setDeleteArcTarget(arc);
+  };
+
+  const handleConfirmDeleteArc = () => {
+    if (!deleteArcTarget) return;
+    const remaining = arcs
+      .filter((a) => a.id !== deleteArcTarget.id)
+      .map((a, idx) => ({ ...a, order: idx + 1 }));
+    commitArcsAndEpisodes(remaining, episodes);
+    onNotify(`已删除空分卡「${deleteArcTarget.title}」`, 'ok');
+    setDeleteArcTarget(null);
   };
 
   const handleSummarizeArc = async (arc: ProjectArc) => {
@@ -714,6 +764,18 @@ export function ProjectOverviewView({
                 <Archive className="h-3.5 w-3.5" />
               )}
             </button>
+            <button
+              type="button"
+              onClick={() => handleRequestDeleteArc(arc, members.length)}
+              className={`rounded-md p-1.5 transition-colors ${
+                members.length === 0 && arcs.length > 1
+                  ? 'text-zinc-400 hover:bg-red-500/10 hover:text-red-500'
+                  : 'text-zinc-300 dark:text-zinc-600 hover:text-zinc-500'
+              }`}
+              title={members.length === 0 ? '删除空分卡' : '需先移出分集方可删除'}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
 
@@ -786,6 +848,20 @@ export function ProjectOverviewView({
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {arcs.length > 1 && (
+                          <select
+                            value={ep.arcId || arc.id}
+                            onChange={(e) => handleMoveEpisodeToArc(ep.id, e.target.value)}
+                            className="max-w-[110px] rounded border border-black/[0.08] dark:border-white/[0.09] bg-[#F6F5F1] dark:bg-[#0B0C0E] px-1.5 py-1 text-[10px] text-zinc-600 dark:text-zinc-300 focus:border-[#D4A853] focus:outline-none"
+                            title="移动该集到其他分卡"
+                          >
+                            {arcs.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.title}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -925,9 +1001,10 @@ export function ProjectOverviewView({
 
         {/* Sub-navigation Tabs */}
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-black/[0.08] dark:border-white/[0.08] pb-3">
-          <div className="flex items-center gap-1 rounded-lg bg-black/[0.04] dark:bg-white/[0.05] p-1">
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-black/[0.04] dark:bg-white/[0.05] p-1">
             {[
               { id: 'arcs' as const, label: `分卡 / 集数（${episodes.length}）` },
+              { id: 'search' as const, label: '搜索替换' },
               { id: 'info' as const, label: '基础信息' },
               { id: 'memory' as const, label: '分层记忆' },
               { id: 'export' as const, label: '导出归档' },
@@ -1014,6 +1091,16 @@ export function ProjectOverviewView({
               </div>
             )}
           </div>
+        )}
+
+        {/* Tab: Cross-episode Global Search & Replace */}
+        {tab === 'search' && (
+          <GlobalSearchReplacePanel
+            project={project}
+            onUpdateProject={onUpdateProject}
+            onJumpToEpisode={(epId) => onEnterWorkspace(epId)}
+            onNotify={onNotify}
+          />
         )}
 
         {/* Tab: Basic Info */}
@@ -1464,6 +1551,16 @@ export function ProjectOverviewView({
         confirmLabel="确认删除"
         onCancel={() => setDeleteEpTarget(null)}
         onConfirm={handleConfirmDeleteEpisode}
+      />
+
+      <ConfirmModal
+        open={Boolean(deleteArcTarget)}
+        danger
+        title={`删除空分卡「${deleteArcTarget?.title || ''}」？`}
+        description="该分卡内暂无分集，删除后不会影响任何剧本或分镜内容。"
+        confirmLabel="确认删除分卡"
+        onCancel={() => setDeleteArcTarget(null)}
+        onConfirm={handleConfirmDeleteArc}
       />
     </div>
   );

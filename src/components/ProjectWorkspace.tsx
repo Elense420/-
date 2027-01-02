@@ -24,6 +24,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Square,
   Trash2,
   Wand2,
@@ -50,6 +51,8 @@ import { buildTieredMemoryContext, ensureProjectArcs } from '../lib/arcHelpers';
 import { ProjectMemoryPanel } from './ProjectMemoryPanel';
 import { KnowledgePickerModal } from './KnowledgePickerModal';
 import { ConfirmModal } from './ConfirmModal';
+import { EpisodeReviewPanel } from './EpisodeReviewPanel';
+import { GlobalSearchReplacePanel } from './GlobalSearchReplacePanel';
 
 interface ProjectWorkspaceProps {
   project: Project;
@@ -64,7 +67,7 @@ interface ProjectWorkspaceProps {
 }
 
 type SidebarTab = 'episodes' | 'memory' | 'info';
-type OutputTab = 'text' | 'raw' | 'history' | 'script';
+type OutputTab = 'text' | 'raw' | 'review' | 'history' | 'script';
 type TextRenderMode = 'segments' | 'rendered' | 'plain';
 
 interface PromptSegment {
@@ -217,6 +220,7 @@ export function ProjectWorkspace({
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [showPrevPreview, setShowPrevPreview] = useState(false);
   const [showKnowledgePicker, setShowKnowledgePicker] = useState(false);
+  const [showSearchModal, setShowSearchModal] = useState(false);
   const [autoExtractMemory, setAutoExtractMemory] = useState(true);
   const [autoCarryOverNext, setAutoCarryOverNext] = useState(true);
 
@@ -1288,6 +1292,51 @@ ${currentEpisode.rawText}`;
                   <span className="font-mono font-semibold text-[#9A6F1E] dark:text-[#D4A853]">
                     第 {currentEpisode.episodeNumber} 集
                   </span>
+                  {normalizedArcs.length > 1 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <select
+                        value={currentEpisode.arcId || normalizedArcs[0]?.id}
+                        onChange={(e) => {
+                          const targetArcId = e.target.value;
+                          const targetArc = normalizedArcs.find((a) => a.id === targetArcId);
+                          if (!targetArc || targetArcId === currentEpisode.arcId) return;
+                          const now = Date.now();
+                          const nextEpisodes = project.episodes.map((ep) =>
+                            ep.id === currentEpisode.id
+                              ? { ...ep, arcId: targetArcId, updatedAt: now }
+                              : ep
+                          );
+                          const nextArcs = normalizedArcs.map((a) => {
+                            const members = nextEpisodes.filter((ep) => ep.arcId === a.id);
+                            if (members.length === 0) return a;
+                            return {
+                              ...a,
+                              startEp: Math.min(...members.map((m) => m.episodeNumber)),
+                              endEp: Math.max(...members.map((m) => m.episodeNumber)),
+                              updatedAt: now,
+                            };
+                          });
+                          onUpdateProject({
+                            ...project,
+                            arcs: nextArcs,
+                            episodes: nextEpisodes,
+                            updatedAt: now,
+                          });
+                          setExpandedArcIds((prev) => ({ ...prev, [targetArcId]: true }));
+                          onNotify(`已将第 ${currentEpisode.episodeNumber} 集移动至「${targetArc.title}」`, 'ok');
+                        }}
+                        className="rounded border border-black/[0.08] dark:border-white/[0.1] bg-transparent px-1.5 py-0.5 text-[10px] text-zinc-600 dark:text-zinc-300 focus:border-[#D4A853] focus:outline-none"
+                        title="跨分卡移动当前分集"
+                      >
+                        {normalizedArcs.map((a) => (
+                          <option key={a.id} value={a.id} className="bg-white dark:bg-[#111216]">
+                            {a.title}
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  )}
                   <span aria-hidden="true">·</span>
                   <span>{currentEpisode.dramaType}</span>
                   {displayedStoryboard.trim().length > 0 && (
@@ -1327,6 +1376,15 @@ ${currentEpisode.rawText}`;
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowSearchModal(true)}
+                  className="inline-flex items-center gap-1 rounded-md border border-black/[0.08] dark:border-white/[0.1] px-2.5 py-1.5 text-xs text-zinc-700 dark:text-zinc-300 hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors whitespace-nowrap shrink-0"
+                  title="跨集全局搜索与批量替换术语"
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  全局替换
+                </button>
                 <button
                   type="button"
                   disabled={isGenerating}
@@ -1423,6 +1481,12 @@ ${currentEpisode.rawText}`;
                 {[
                   { id: 'text' as const, label: '文本' },
                   { id: 'raw' as const, label: '原文编辑' },
+                  {
+                    id: 'review' as const,
+                    label: currentEpisode.lastReview
+                      ? `审校 (${currentEpisode.lastReview.overallScore})`
+                      : '审校',
+                  },
                   { id: 'history' as const, label: `修订 (${currentEpisode.revisions.length})` },
                   { id: 'script' as const, label: '本集剧本' },
                 ].map((t) => (
@@ -1816,6 +1880,20 @@ ${currentEpisode.rawText}`;
                         ))
                       )}
                     </div>
+                  )}
+
+                  {outputTab === 'review' && (
+                    <EpisodeReviewPanel
+                      project={project}
+                      episode={currentEpisode}
+                      provider={activeProvider}
+                      memoryContext={buildMemoryPromptContext()}
+                      prevEpisodeStoryboard={previousEpisode?.storyboard || ''}
+                      skillBundle={activeSkillBundle?.bundle || ''}
+                      onUpdateEpisode={(updater) => updateEpisode(currentEpisode.id, updater)}
+                      onNotify={onNotify}
+                      onJumpTab={(nextTab) => setOutputTab(nextTab)}
+                    />
                   )}
 
                   {outputTab === 'raw' && rawEditorContent}
@@ -2288,6 +2366,48 @@ ${currentEpisode.rawText}`;
           onNotify('已插入运镜词条到本集要求', 'ok');
         }}
       />
+
+      {showSearchModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+          onClick={() => setShowSearchModal(false)}
+        >
+          <div
+            className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-black/[0.1] dark:border-white/[0.1] bg-[#F6F5F1] dark:bg-[#0D0E11] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-black/[0.07] dark:border-white/[0.07] bg-white dark:bg-[#111216] px-5 py-3.5">
+              <div>
+                <h2 className="font-display text-base font-semibold text-[#141413] dark:text-[#F4F4F5]">
+                  跨集全局搜索与批量替换
+                </h2>
+                <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  批量修改角色名、术语或提示词片段，涉及的分镜稿将自动存入修订记录
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSearchModal(false)}
+                className="rounded-md p-1.5 text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5">
+              <GlobalSearchReplacePanel
+                project={project}
+                defaultArcId="all"
+                onUpdateProject={onUpdateProject}
+                onJumpToEpisode={(epId) => {
+                  setSelectedEpId(epId);
+                  setShowSearchModal(false);
+                }}
+                onNotify={onNotify}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       <ConfirmModal
         open={Boolean(deleteEpTarget)}
