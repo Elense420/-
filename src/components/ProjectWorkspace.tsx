@@ -635,8 +635,29 @@ ${currentEpisode.rawText}`;
       });
 
       if (!resp.ok || !resp.body) {
-        const errText = await resp.text().catch(() => '');
-        throw new Error(errText || `HTTP ${resp.status}`);
+        const rawErr = await resp.text().catch(() => '');
+        let message = rawErr.trim();
+        if (message.startsWith('{')) {
+          try {
+            const parsedErr = JSON.parse(message) as { error?: string };
+            if (parsedErr.error) message = parsedErr.error;
+          } catch {
+            // keep raw response text
+          }
+        }
+        if (
+          resp.status === 404 &&
+          (!message ||
+            message.includes('NOT_FOUND') ||
+            message.includes('The page could not be found') ||
+            message.includes('<!DOCTYPE') ||
+            message.includes('<html'))
+        ) {
+          throw new Error(
+            `后端接口 /api/generate/stream 未找到（404）。当前站点可能仅部署了纯静态前端，未挂载 Node.js 后端服务（server.ts / api）。请重新部署包含 api/index.ts 与 vercel.json 的版本，或在 AI Studio 预览环境中使用。（原始响应：${message.replace(/\s+/g, ' ').slice(0, 140)}）`
+          );
+        }
+        throw new Error(message || `HTTP ${resp.status}`);
       }
 
       const reader = resp.body.getReader();

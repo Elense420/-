@@ -13,7 +13,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const isProduction = process.env.NODE_ENV === 'production';
+const isProduction = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
 
 const app = express();
 app.use(express.json({ limit: '25mb' }));
@@ -110,6 +110,15 @@ const ProviderConfigSchema = z.object({
 
 type ProviderConfigInput = z.infer<typeof ProviderConfigSchema>;
 
+function sanitizeEndpointForError(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return rawUrl.split('?')[0];
+  }
+}
+
 function normalizeOpenAIBase(baseUrl: string): string {
   const cleaned = baseUrl.trim().replace(/\/+$/, '');
   if (!cleaned) return 'https://api.openai.com/v1';
@@ -118,6 +127,14 @@ function normalizeOpenAIBase(baseUrl: string): string {
   }
   if (cleaned.endsWith('/models')) {
     return cleaned.slice(0, -'/models'.length);
+  }
+  try {
+    const parsed = new URL(cleaned);
+    if (!parsed.pathname || parsed.pathname === '/') {
+      return `${cleaned}/v1`;
+    }
+  } catch {
+    // Let validateExternalUrl handle malformed URLs downstream
   }
   return cleaned;
 }
@@ -132,7 +149,7 @@ function formatProviderError(err: unknown): string {
       return `配额不足或请求过于频繁（429）：请稍后重试或切换模型/密钥`;
     }
     if (msg.includes('NOT_FOUND') || msg.includes('404')) {
-      return `模型或接口地址不存在（404）：${msg}`;
+      return `模型或接口地址不存在（404）：${msg}（请检查 API Base URL 是否包含 /v1 等路径、模型名称是否正确；若使用第三方 Gemini 中转站，请确认支持 Interactions 接口或改用 OpenAI 兼容协议）`;
     }
     return msg;
   }
@@ -223,7 +240,7 @@ async function generateTextWithProvider(
 
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw new Error(`HTTP ${res.status}: ${text.slice(0, 300)}`);
+      throw new Error(`HTTP ${res.status} (${sanitizeEndpointForError(`${base}/chat/completions`)}): ${text.slice(0, 300)}`);
     }
 
     const data = (await res.json()) as {
@@ -260,7 +277,7 @@ async function generateTextWithProvider(
 
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw new Error(`HTTP ${res.status}: ${text.slice(0, 300)}`);
+      throw new Error(`HTTP ${res.status} (${sanitizeEndpointForError(endpoint)}): ${text.slice(0, 300)}`);
     }
 
     const data = (await res.json()) as {
@@ -687,7 +704,7 @@ app.post('/api/generate/stream', async (req: Request, res: Response) => {
 
       if (!upstream.ok || !upstream.body) {
         const errText = await upstream.text().catch(() => '');
-        throw new Error(`HTTP ${upstream.status}: ${errText.slice(0, 300)}`);
+        throw new Error(`HTTP ${upstream.status} (${sanitizeEndpointForError(`${base}/chat/completions`)}): ${errText.slice(0, 300)}`);
       }
 
       const reader = upstream.body.getReader();
@@ -749,7 +766,7 @@ app.post('/api/generate/stream', async (req: Request, res: Response) => {
 
       if (!upstream.ok || !upstream.body) {
         const errText = await upstream.text().catch(() => '');
-        throw new Error(`HTTP ${upstream.status}: ${errText.slice(0, 300)}`);
+        throw new Error(`HTTP ${upstream.status} (${sanitizeEndpointForError(endpoint)}): ${errText.slice(0, 300)}`);
       }
 
       const reader = upstream.body.getReader();
@@ -1352,4 +1369,8 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  startServer();
+}
+
+export default app;
